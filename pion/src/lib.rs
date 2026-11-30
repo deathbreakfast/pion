@@ -379,7 +379,8 @@
 //!
 //! Mount agent ingest routes on an Axum `Router`: `/api/parton/heartbeat`,
 //! `/api/parton/actions/claim`, `/api/parton/actions/result`,
-//! `/api/parton/actions/extend-lease`.
+//! `/api/parton/actions/extend-lease`, and `/api/parton/enroll/sign-csr`
+//! ([below](#client-certificates-for-new-agents)).
 //!
 //! Prerequisites: `runtime` feature; implement [`runtime::HasValenceRouter`] on app state; set
 //! `PARTON_SHARED_TOKEN` (or `PION_ALLOW_INSECURE=1` for local testing).
@@ -401,6 +402,33 @@
 //! fn mount<S: HasValenceRouter>(state: S) -> Router<S> {
 //!     Router::new().merge(parton_router::<S>()).with_state(state)
 //! }
+//! ```
+//!
+//! ## Client certificates for new agents
+//!
+//! A new agent with `PARTON_CP_CA_PATH` set posts `{enrollment_id, token, csr_pem}` to
+//! `/api/parton/enroll/sign-csr` and gets back `{cert_pem, chain_pem}`: a 24 h client certificate
+//! signed by the deployment's control-plane mTLS CA. The enrollment token is the credential, so
+//! this route skips `PION_REQUIRE_CLIENT_CERT` and the shared token. It answers `501` until the
+//! host calls [`set_cp_mtls_ca`] with the CA certificate and a [`CpMtlsCaKeyRef`] to the
+//! Neutrino-sealed CA key, which is unsealed through [`default_secret_resolver`] on each request.
+//!
+//! ```no_run
+//! # #[cfg(feature = "runtime")]
+//! # {
+//! use pion::{set_cp_mtls_ca, CpMtlsCa, CpMtlsCaKeyRef};
+//!
+//! # fn boot(cp_mtls_ca_pem: String) {
+//! set_cp_mtls_ca(CpMtlsCa::new(
+//!     cp_mtls_ca_pem,
+//!     CpMtlsCaKeyRef {
+//!         secret_id: "neutrino_secret:cp_mtls_ca".to_string(),
+//!         version: 1,
+//!         field: "private_key_pem".to_string(),
+//!     },
+//! ));
+//! # }
+//! # }
 //! ```
 //!
 //! # Auth, SPIFFE, and rate limits
