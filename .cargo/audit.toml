@@ -7,6 +7,6 @@ ignore = [
     "RUSTSEC-2026-0543",
     # libsqlite3-sys via sqlx, no fixed release yet (security:RUSTSEC-2026-0459)
     "RUSTSEC-2026-0459",
-    # curve25519-dalek 4.1.3 via parton, fix (5.1) pinned out of reach (security:RUSTSEC-2026-0620)
+    # curve25519-dalek 4.x AVX-512 backend only (nightly); no 4.x fix, needs 5.1 via dependents (security:RUSTSEC-2026-0620)
     "RUSTSEC-2026-0620",
 ]
