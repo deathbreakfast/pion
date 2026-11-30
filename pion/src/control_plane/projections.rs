@@ -62,6 +62,8 @@ pub struct RuntimeImageSnapshot {
     pub flavor: String,
     /// Provenance hint (build pipeline / source).
     pub provenance: String,
+    /// Image size in bytes, or `None` when the catalog has no size.
+    pub size_bytes: Option<u64>,
 }
 
 /// Runtime health timeline projection used by control-plane UI/read APIs.
