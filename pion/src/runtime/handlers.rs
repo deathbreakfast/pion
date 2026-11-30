@@ -1,5 +1,5 @@
-//! The four Parton agent HTTP handlers (heartbeat ingest, claim, extend-lease, report) mounted
-//! by [`super::parton_router`].
+//! The Parton agent HTTP handlers (heartbeat ingest, claim, extend-lease, report, and the
+//! enrollment sign-csr call) mounted by [`super::parton_router`].
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::State as AxumState;
@@ -205,6 +205,75 @@ pub(super) async fn parton_report_action_handler<S: HasValenceRouter>(
             let status =
                 StatusCode::from_u16(error.http_status_hint()).unwrap_or(StatusCode::BAD_REQUEST);
             (status, format!("Failed to record action result: {error}")).into_response()
+        }
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct SignCsrBody {
+    enrollment_id: String,
+    token: String,
+    csr_pem: String,
+}
+
+/// `POST /api/parton/enroll/sign-csr`: signs a new agent's CSR with the `cp_mtls` CA.
+///
+/// Deliberately skips [`authorize_client_cert`], the shared token and node binding: the agent
+/// has no client certificate yet, and its one-time enrollment token is the credential, checked
+/// in [`crate::sign_enrollment_csr`].
+#[tracing::instrument(skip(addr, app_state, body), fields(enrollment_id = %body.enrollment_id))]
+pub(super) async fn parton_sign_csr_handler<S: HasValenceRouter>(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxumState(app_state): AxumState<S>,
+    Json(body): Json<SignCsrBody>,
+) -> impl IntoResponse {
+    let peer_ip = addr.ip().to_string();
+    if let Err((status, message)) = check_agent_rate_limit(&peer_ip, &body.enrollment_id) {
+        crate::prom_metrics::record_enroll_sign_csr("rate_limited");
+        return (status, message).into_response();
+    }
+
+    let valence = match valence_for_operation(&app_state, "parton_enroll_sign_csr") {
+        Ok(valence) => valence,
+        Err(message) => {
+            crate::prom_metrics::record_enroll_sign_csr("error");
+            return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response();
+        }
+    };
+
+    match crate::sign_enrollment_csr(
+        &valence,
+        &body.enrollment_id,
+        &body.token,
+        &body.csr_pem,
+        Some(peer_ip.as_str()),
+    )
+    .await
+    {
+        Ok(signed) => {
+            crate::prom_metrics::record_enroll_sign_csr("signed");
+            (StatusCode::OK, Json(signed)).into_response()
+        }
+        Err(error) => {
+            let status = StatusCode::from_u16(error.http_status_hint())
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let (outcome, message) = match &error {
+                crate::SignCsrError::NotConfigured => ("not_configured", error.to_string()),
+                crate::SignCsrError::Enrollment(_) if status == StatusCode::UNAUTHORIZED => {
+                    ("rejected", "enrollment rejected".to_string())
+                }
+                _ if status.is_server_error() => {
+                    tracing::error!(
+                        target: "security.enroll",
+                        error = %error,
+                        "sign-csr failed"
+                    );
+                    ("error", "failed to sign client certificate".to_string())
+                }
+                _ => ("invalid", error.to_string()),
+            };
+            crate::prom_metrics::record_enroll_sign_csr(outcome);
+            (status, message).into_response()
         }
     }
 }

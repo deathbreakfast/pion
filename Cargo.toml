@@ -56,6 +56,8 @@ metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false, features = ["http-listener"] }
 criterion = { version = "0.5", features = ["html_reports"] }
 tempfile = "3"
+rcgen = { version = "0.13", default-features = false, features = ["pem", "ring", "x509-parser"] }
+time = { version = "0.3", default-features = false, features = ["std"] }
 
 [workspace.lints.rust]
 missing_docs = "deny"

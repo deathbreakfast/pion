@@ -33,7 +33,7 @@ async fn load_pending_enrollment_row(
     valence: &Valence,
     enrollment_id: &str,
 ) -> Result<PionAgentHostEnrollment, EnrollmentError> {
-    let row = PionAgentHostEnrollment::get(enrollment_id, valence, valence::use_!("When a **new agent presents an enrollment token** on its first heartbeat, we **load the enrollment ticket it names** to check it is still pending, unexpired and issued for this host. The control plane uses the answer to accept or reject the agent; the ticket is not shown to anyone."))
+    let row = PionAgentHostEnrollment::get(enrollment_id, valence, valence::use_!("When a **new agent presents an enrollment token** on its first heartbeat or to get its client certificate signed, we **load the enrollment ticket it names** to check it is still pending, unexpired and issued for this host. The control plane uses the answer to accept or reject the agent; the ticket is not shown to anyone."))
         .await
         .with_context(|| format!("load enrollment {enrollment_id} for verify"))
         .map_err(EnrollmentError::Internal)?
@@ -111,15 +111,13 @@ fn effective_cell_id_for_enrollment(
     })
 }
 
-/// Validates a wire enrollment token against a **pending**, unexpired row (hash, cell, optional IP).
-/// Returns `(enrollment_id, effective_cell_id)`.
-async fn verify_pending_enrollment_wire(
+/// Checks a wire token against its **pending**, unexpired row: format, source IP (when enabled)
+/// and token hash. Returns `(enrollment_id, row)`.
+async fn verify_pending_enrollment_token(
     valence: &Valence,
     raw: &str,
-    report_cell_id: &str,
     peer_ip: Option<&str>,
-) -> Result<(String, String), EnrollmentError> {
-    let raw = raw.trim();
+) -> Result<(String, PionAgentHostEnrollment), EnrollmentError> {
     let Some((enrollment_id, _secret)) = parse_enrollment_wire_token(raw) else {
         tracing::warn!(
             target: "security.enroll",
@@ -131,6 +129,19 @@ async fn verify_pending_enrollment_wire(
     let row = load_pending_enrollment_row(valence, &enrollment_id).await?;
     verify_enrollment_source_ip(&row, &enrollment_id, peer_ip)?;
     verify_enrollment_token_hash(raw, &row, &enrollment_id)?;
+    Ok((enrollment_id, row))
+}
+
+/// Validates a wire enrollment token against a **pending**, unexpired row (hash, cell, optional IP).
+/// Returns `(enrollment_id, effective_cell_id)`.
+async fn verify_pending_enrollment_wire(
+    valence: &Valence,
+    raw: &str,
+    report_cell_id: &str,
+    peer_ip: Option<&str>,
+) -> Result<(String, String), EnrollmentError> {
+    let raw = raw.trim();
+    let (enrollment_id, row) = verify_pending_enrollment_token(valence, raw, peer_ip).await?;
     let effective = effective_cell_id_for_enrollment(&row, report_cell_id, &enrollment_id)?;
     tracing::info!(
         target: "security.enroll",
@@ -139,6 +150,29 @@ async fn verify_pending_enrollment_wire(
         "enrollment token verified"
     );
     Ok((enrollment_id, effective))
+}
+
+/// Verifies an agent's wire token before signing its client-certificate CSR; returns the
+/// enrollment id inside the token.
+///
+/// Same checks as heartbeat ingest minus the cell match (the CSR request carries no cell). The
+/// ticket stays **pending**: the agent's first heartbeat claims it.
+pub(crate) async fn verify_enrollment_for_csr(
+    valence: &Valence,
+    enrollment_wire_token: &str,
+    peer_ip: Option<&str>,
+) -> Result<String, EnrollmentError> {
+    let raw = enrollment_wire_token.trim();
+    if raw.is_empty() {
+        return Err(EnrollmentError::TokenRequired);
+    }
+    let (enrollment_id, _row) = verify_pending_enrollment_token(valence, raw, peer_ip).await?;
+    tracing::info!(
+        target: "security.enroll",
+        enrollment_id = %enrollment_id,
+        "enrollment token verified for client certificate signing"
+    );
+    Ok(enrollment_id)
 }
 
 /// Longest `last_error` text stored on an enrollment row.

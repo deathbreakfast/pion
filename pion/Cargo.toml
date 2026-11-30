@@ -49,6 +49,8 @@ chronon-coordinator = { workspace = true, optional = true }
 chronon-coordinator-macros = { workspace = true, optional = true }
 chronon-valence-identity = { workspace = true, optional = true }
 chronon-executor = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
+time = { workspace = true, optional = true }
 
 [features]
 default = []
@@ -76,6 +78,8 @@ runtime = [
     "dep:futures",
     "dep:blake3",
     "dep:metrics",
+    "dep:rcgen",
+    "dep:time",
 ]
 # Chronon script inventory + default-job registration for expired lease sweeps.
 # Host applications enable this and call `scripts::register_default_jobs` at boot.
@@ -112,6 +116,10 @@ serial_test = "3"
 tempfile = { workspace = true }
 criterion = { workspace = true }
 valence = { workspace = true }
+rcgen = { workspace = true }
+rustls-webpki = { version = "0.103", default-features = false, features = ["std", "ring"] }
+rustls-pki-types = "1"
+x509-parser = "0.16"
 
 [[example]]
 name = "parton_router_smoke"

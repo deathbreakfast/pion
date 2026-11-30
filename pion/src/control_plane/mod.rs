@@ -17,6 +17,7 @@
 //! | `deploy` / `actions` | Container actions against a resolved node |
 //! | `pool_placement` | Typed hardware selection for [`crate::DeployTarget::Pool`] |
 //! | `contracts` / `capabilities` | Shared DTOs and per-node capability maps |
+//! | `cp_mtls_signing` | [`crate::sign_enrollment_csr`]: sign agent CSRs with the `cp_mtls` CA |
 //! | `undrain` | [`crate::undrain_node`]: operator move from draining back to online |
 
 mod actions;
@@ -25,6 +26,7 @@ mod agent_handoff_directive;
 mod capabilities;
 mod container_observation;
 mod contracts;
+mod cp_mtls_signing;
 mod deploy;
 mod heartbeat;
 mod node_actions;
@@ -60,6 +62,10 @@ pub use contracts::{
     DeployHandoffActionResult, DeployPreflightStatus, DeploySecretEnvVar, DeployTarget,
     DeployTargetPreflight, ObservedHealth, RuntimeContainerActionResult,
     RuntimeContainerActionStatus, TeardownHandoffActionRequest,
+};
+pub use cp_mtls_signing::{
+    clear_cp_mtls_ca, set_cp_mtls_ca, sign_client_csr, sign_enrollment_csr, CpMtlsCa,
+    CpMtlsCaKeyRef, SignCsrError, SignedClientCert, DEFAULT_CP_MTLS_CERT_TTL,
 };
 pub use deploy::{
     deploy_container_to_target, deploy_container_to_target_with_command,
