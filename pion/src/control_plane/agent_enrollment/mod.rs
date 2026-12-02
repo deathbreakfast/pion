@@ -15,4 +15,6 @@ pub use tickets::{
     revoke_host_enrollment, set_host_enrollment_pubkey,
 };
 pub(crate) use verify::verify_enrollment_for_csr;
-pub use verify::{mark_enrollment_claimed, validate_enrollment_for_new_node};
+pub use verify::{
+    mark_enrollment_claimed, report_agent_enrollment_failure, validate_enrollment_for_new_node,
+};

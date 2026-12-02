@@ -192,6 +192,35 @@ const fn is_recordable_rejection(err: &EnrollmentError) -> bool {
     )
 }
 
+/// Saves `message` as the ticket's `last_error` / `last_error_at` while it is still pending.
+///
+/// A missing or already-settled ticket is left alone: once a host has enrolled, nobody is waiting
+/// on the reason it might not have.
+async fn store_last_error(
+    valence: &Valence,
+    enrollment_id: &str,
+    message: String,
+    read_purpose: valence::DataUsePurpose,
+    write_purpose: valence::DataUsePurpose,
+) -> Result<()> {
+    let Some(row) = PionAgentHostEnrollment::get(enrollment_id, valence, read_purpose)
+        .await
+        .with_context(|| format!("load enrollment {enrollment_id} to record failure"))?
+    else {
+        return Ok(());
+    };
+    if *row.status() != PionAgentHostEnrollmentStatus::Pending {
+        return Ok(());
+    }
+    row.get_mutable(valence, write_purpose)
+        .set_last_error(message)?
+        .set_last_error_at(Utc::now())?
+        .commit()
+        .await
+        .with_context(|| format!("commit last_error for enrollment {enrollment_id}"))?;
+    Ok(())
+}
+
 /// Stores `err` as the pending ticket's `last_error` / `last_error_at`.
 ///
 /// The stored text is the fixed [`EnrollmentError`] message, so it never carries the token,
@@ -201,23 +230,122 @@ async fn record_enrollment_failure(
     enrollment_id: &str,
     err: &EnrollmentError,
 ) -> Result<()> {
-    let Some(row) = PionAgentHostEnrollment::get(enrollment_id, valence, valence::use_!(r"When a new agent's **first heartbeat is rejected** because its enrollment token is wrong, expired, from the wrong host or for the wrong cell, we **load the enrollment ticket it names** to check it is still pending before saving the reason."))
-        .await
-        .with_context(|| format!("load enrollment {enrollment_id} to record failure"))?
-    else {
-        return Ok(());
-    };
-    if *row.status() != PionAgentHostEnrollmentStatus::Pending {
-        return Ok(());
-    }
     let message: String = err.to_string().chars().take(LAST_ERROR_MAX_CHARS).collect();
-    row.get_mutable(valence, valence::use_!(r"When a new agent's **first heartbeat is rejected**, we **save the reason on its enrollment ticket** (a fixed message such as **enrollment token mismatch**, never the token itself) with the time. Gluon's agent fleet replace shows this reason on a replacement host that never finished enrolling."))
-        .set_last_error(message)?
-        .set_last_error_at(Utc::now())?
-        .commit()
-        .await
-        .with_context(|| format!("commit last_error for enrollment {enrollment_id}"))?;
-    Ok(())
+    store_last_error(
+        valence,
+        enrollment_id,
+        message,
+        valence::use_!(r"When a new agent's **first heartbeat is rejected** because its enrollment token is wrong, expired, from the wrong host or for the wrong cell, we **load the enrollment ticket it names** to check it is still pending before saving the reason."),
+        valence::use_!(r"When a new agent's **first heartbeat is rejected**, we **save the reason on its enrollment ticket** (a fixed message such as **enrollment token mismatch**, never the token itself) with the time. Gluon's agent fleet replace shows this reason on a replacement host that never finished enrolling."),
+    )
+    .await
+}
+
+/// Prefix on every agent-reported `last_error`, so it reads apart from pion's own rejections.
+const AGENT_ERROR_PREFIX: &str = "agent: ";
+
+/// Shortest run of token-like characters treated as a credential and redacted.
+const CREDENTIAL_RUN_MIN_CHARS: usize = 32;
+
+/// Whether `word` looks like a credential: an enrollment token, the presented token or its
+/// secret, or a long base64 / hex run.
+fn is_credential_like(word: &str, token: &str, secret: Option<&str>) -> bool {
+    if word.contains("ghe.") {
+        return true;
+    }
+    if !token.is_empty() && word.contains(token) {
+        return true;
+    }
+    if secret.is_some_and(|s| !s.is_empty() && word.contains(s)) {
+        return true;
+    }
+    let mut run = 0usize;
+    for c in word.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '-' | '_') {
+            run += 1;
+            if run >= CREDENTIAL_RUN_MIN_CHARS {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
+/// Cleans an agent-supplied failure message for storage as `last_error`.
+///
+/// Drops control characters, replaces credential-like words (see [`is_credential_like`]) with
+/// `[redacted]`, prefixes [`AGENT_ERROR_PREFIX`] and caps the result at
+/// [`LAST_ERROR_MAX_CHARS`].
+fn sanitize_agent_error(message: &str, token: &str) -> String {
+    let secret = parse_enrollment_wire_token(token).map(|(_, secret)| secret);
+    let cleaned: String = message
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let body = cleaned
+        .split_whitespace()
+        .map(|word| {
+            if is_credential_like(word, token, secret.as_deref()) {
+                "[redacted]"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body = if body.is_empty() {
+        "unspecified failure"
+    } else {
+        body.as_str()
+    };
+    format!("{AGENT_ERROR_PREFIX}{body}")
+        .chars()
+        .take(LAST_ERROR_MAX_CHARS)
+        .collect()
+}
+
+/// Records a failure the agent saw itself (its own enrollment step or health check) on the
+/// pending ticket its token names; returns that ticket's enrollment id.
+///
+/// The token is checked the same way as for CSR signing (format, pending and unexpired, source
+/// IP when enabled, token hash). `message` is cleaned with credential-like words redacted and
+/// stored as `last_error` (prefixed `agent: `, at most 256 characters) with `last_error_at`, so
+/// a caller waiting for the host to enroll can show why it did not.
+///
+/// # Errors
+///
+/// Returns [`EnrollmentError`] when the token is missing or rejected (including
+/// [`EnrollmentError::NotPending`] once the ticket is claimed), or
+/// [`EnrollmentError::Internal`] when Valence fails.
+pub async fn report_agent_enrollment_failure(
+    valence: &Valence,
+    enrollment_wire_token: &str,
+    message: &str,
+    peer_ip: Option<&str>,
+) -> Result<String, EnrollmentError> {
+    let raw = enrollment_wire_token.trim();
+    if raw.is_empty() {
+        return Err(EnrollmentError::TokenRequired);
+    }
+    let (enrollment_id, _row) = verify_pending_enrollment_token(valence, raw, peer_ip).await?;
+    let stored = sanitize_agent_error(message, raw);
+    store_last_error(
+        valence,
+        &enrollment_id,
+        stored,
+        valence::use_!(r"When a new agent **reports that its own enrollment or health check failed**, we **load the enrollment ticket its token names** to check it is still pending before saving the reason."),
+        valence::use_!(r"When a new agent **reports that its own enrollment or health check failed**, we **save its message on the enrollment ticket** (cleaned, with anything that looks like a token or key redacted) with the time. Gluon's agent fleet replace shows this reason on a replacement host that never finished enrolling."),
+    )
+    .await
+    .map_err(EnrollmentError::Internal)?;
+    tracing::info!(
+        target: "security.enroll",
+        enrollment_id = %enrollment_id,
+        "recorded agent-reported enrollment failure"
+    );
+    Ok(enrollment_id)
 }
 
 /// Validate enrollment token for a **new** node heartbeat; returns matching `cell_id` to use for ingest.
@@ -319,4 +447,64 @@ pub async fn mark_enrollment_claimed(
     )
     .await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sanitize_agent_error, LAST_ERROR_MAX_CHARS};
+
+    const TOKEN: &str = "ghe.enr-1.s3cr3tvalue";
+
+    #[test]
+    fn keeps_plain_message_with_agent_prefix() {
+        assert_eq!(
+            sanitize_agent_error("health check failed: docker not running", TOKEN),
+            "agent: health check failed: docker not running"
+        );
+    }
+
+    #[test]
+    fn redacts_token_secret_and_other_enrollment_tokens() {
+        let got = sanitize_agent_error(
+            "token=ghe.enr-1.s3cr3tvalue secret s3cr3tvalue other ghe.x.y done",
+            TOKEN,
+        );
+        assert_eq!(
+            got,
+            "agent: [redacted] secret [redacted] other [redacted] done"
+        );
+        assert!(!got.contains("s3cr3t"));
+    }
+
+    #[test]
+    fn redacts_long_base64_runs() {
+        let key = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3ODkw";
+        assert_eq!(
+            sanitize_agent_error(&format!("bad key {key}"), TOKEN),
+            "agent: bad key [redacted]"
+        );
+    }
+
+    #[test]
+    fn drops_control_characters() {
+        assert_eq!(
+            sanitize_agent_error("line one\nline\ttwo\u{1b}[31m", TOKEN),
+            "agent: line one line two [31m"
+        );
+    }
+
+    #[test]
+    fn caps_length() {
+        let got = sanitize_agent_error(&"word ".repeat(200), TOKEN);
+        assert_eq!(got.chars().count(), LAST_ERROR_MAX_CHARS);
+        assert!(got.starts_with("agent: word"));
+    }
+
+    #[test]
+    fn empty_message_gets_fallback() {
+        assert_eq!(
+            sanitize_agent_error(" \n\t", TOKEN),
+            "agent: unspecified failure"
+        );
+    }
 }

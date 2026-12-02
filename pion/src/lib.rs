@@ -431,6 +431,16 @@
 //! # }
 //! ```
 //!
+//! ## Agent-reported enrollment failures
+//!
+//! A new agent whose own enrollment step or health check fails posts
+//! `{enrollment_id, token, error}` to `/api/parton/enroll/report-failure`. Pion checks the token
+//! like sign-csr does, and the route likewise skips `PION_REQUIRE_CLIENT_CERT` and the shared
+//! token. It then saves the message on the pending ticket as `last_error` / `last_error_at`,
+//! prefixed `agent: ` and with token-like words replaced by `[redacted]`. The route answers `204`
+//! once saved and `401` for a rejected token or a ticket that is no longer pending. The same check
+//! is available in-process as [`report_agent_enrollment_failure`].
+//!
 //! # Auth, SPIFFE, and rate limits
 //!
 //! Agent routes fail closed without `PARTON_SHARED_TOKEN` unless `PION_ALLOW_INSECURE=1`.
