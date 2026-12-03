@@ -1,5 +1,5 @@
 //! The Parton agent HTTP handlers (heartbeat ingest, claim, extend-lease, report, and the
-//! enrollment sign-csr call) mounted by [`super::parton_router`].
+//! enrollment sign-csr and report-failure calls) mounted by [`super::parton_router`].
 
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::State as AxumState;
@@ -275,5 +275,73 @@ pub(super) async fn parton_sign_csr_handler<S: HasValenceRouter>(
             crate::prom_metrics::record_enroll_sign_csr(outcome);
             (status, message).into_response()
         }
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub(super) struct ReportEnrollmentFailureBody {
+    enrollment_id: String,
+    token: String,
+    error: String,
+}
+
+/// `POST /api/parton/enroll/report-failure`: saves a new agent's own enrollment or health-check
+/// failure on its pending enrollment ticket. Answers `204` once stored.
+///
+/// Skips [`authorize_client_cert`], the shared token and node binding for the same reason as
+/// [`parton_sign_csr_handler`]: the agent may have no client certificate yet, and its one-time
+/// enrollment token is the credential, checked in [`crate::report_agent_enrollment_failure`].
+#[tracing::instrument(skip(addr, app_state, body), fields(enrollment_id = %body.enrollment_id))]
+pub(super) async fn parton_report_enrollment_failure_handler<S: HasValenceRouter>(
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxumState(app_state): AxumState<S>,
+    Json(body): Json<ReportEnrollmentFailureBody>,
+) -> impl IntoResponse {
+    let peer_ip = addr.ip().to_string();
+    if let Err((status, message)) = check_agent_rate_limit(&peer_ip, &body.enrollment_id) {
+        return (status, message).into_response();
+    }
+
+    let valence = match valence_for_operation(&app_state, "parton_enroll_report_failure") {
+        Ok(valence) => valence,
+        Err(message) => return (StatusCode::INTERNAL_SERVER_ERROR, message).into_response(),
+    };
+
+    match crate::report_agent_enrollment_failure(
+        &valence,
+        &body.token,
+        &body.error,
+        Some(peer_ip.as_str()),
+    )
+    .await
+    {
+        Ok(enrollment_id) if enrollment_id == body.enrollment_id.trim() => {
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(_) => (
+            StatusCode::BAD_REQUEST,
+            "enrollment_id does not match token".to_string(),
+        )
+            .into_response(),
+        Err(crate::EnrollmentError::Internal(error)) => {
+            tracing::error!(
+                target: "security.enroll",
+                error = %error,
+                "report-failure failed"
+            );
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed to record enrollment failure".to_string(),
+            )
+                .into_response()
+        }
+        Err(crate::EnrollmentError::TokenRequired | crate::EnrollmentError::InvalidFormat) => (
+            StatusCode::BAD_REQUEST,
+            "invalid enrollment token".to_string(),
+        )
+            .into_response(),
+        // Includes a claimed or revoked ticket: answered like a bad token, because the pending
+        // check runs before the token hash and must not reveal ticket state.
+        Err(_) => (StatusCode::UNAUTHORIZED, "enrollment rejected".to_string()).into_response(),
     }
 }
