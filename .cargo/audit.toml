@@ -5,6 +5,8 @@ ignore = [
     "RUSTSEC-2023-0071",
     # chrono unmaintained, no fixed release (security:RUSTSEC-2026-0543)
     "RUSTSEC-2026-0543",
+    # chrono-tz unmaintained, no fixed release (security:RUSTSEC-2026-0543)
+    "RUSTSEC-2026-0555",
     # libsqlite3-sys via sqlx, no fixed release yet (security:RUSTSEC-2026-0459)
     "RUSTSEC-2026-0459",
     # curve25519-dalek 4.x AVX-512 backend only (nightly); no 4.x fix, needs 5.1 via dependents (security:RUSTSEC-2026-0620)
