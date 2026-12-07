@@ -379,7 +379,8 @@
 //!
 //! Mount agent ingest routes on an Axum `Router`: `/api/parton/heartbeat`,
 //! `/api/parton/actions/claim`, `/api/parton/actions/result`,
-//! `/api/parton/actions/extend-lease`.
+//! `/api/parton/actions/extend-lease`, and `/api/parton/enroll/sign-csr`
+//! ([below](#client-certificates-for-new-agents)).
 //!
 //! Prerequisites: `runtime` feature; implement [`runtime::HasValenceRouter`] on app state; set
 //! `PARTON_SHARED_TOKEN` (or `PION_ALLOW_INSECURE=1` for local testing).
@@ -402,6 +403,43 @@
 //!     Router::new().merge(parton_router::<S>()).with_state(state)
 //! }
 //! ```
+//!
+//! ## Client certificates for new agents
+//!
+//! A new agent with `PARTON_CP_CA_PATH` set posts `{enrollment_id, token, csr_pem}` to
+//! `/api/parton/enroll/sign-csr` and gets back `{cert_pem, chain_pem}`: a 24 h client certificate
+//! signed by the deployment's control-plane mTLS CA. The enrollment token is the credential, so
+//! this route skips `PION_REQUIRE_CLIENT_CERT` and the shared token. It answers `501` until the
+//! host calls [`set_cp_mtls_ca`] with the CA certificate and a [`CpMtlsCaKeyRef`] to the
+//! Neutrino-sealed CA key, which is unsealed through [`default_secret_resolver`] on each request.
+//!
+//! ```no_run
+//! # #[cfg(feature = "runtime")]
+//! # {
+//! use pion::{set_cp_mtls_ca, CpMtlsCa, CpMtlsCaKeyRef};
+//!
+//! # fn boot(cp_mtls_ca_pem: String) {
+//! set_cp_mtls_ca(CpMtlsCa::new(
+//!     cp_mtls_ca_pem,
+//!     CpMtlsCaKeyRef {
+//!         secret_id: "neutrino_secret:cp_mtls_ca".to_string(),
+//!         version: 1,
+//!         field: "private_key_pem".to_string(),
+//!     },
+//! ));
+//! # }
+//! # }
+//! ```
+//!
+//! ## Agent-reported enrollment failures
+//!
+//! A new agent whose own enrollment step or health check fails posts
+//! `{enrollment_id, token, error}` to `/api/parton/enroll/report-failure`. Pion checks the token
+//! like sign-csr does, and the route likewise skips `PION_REQUIRE_CLIENT_CERT` and the shared
+//! token. It then saves the message on the pending ticket as `last_error` / `last_error_at`,
+//! prefixed `agent: ` and with token-like words replaced by `[redacted]`. The route answers `204`
+//! once saved and `401` for a rejected token or a ticket that is no longer pending. The same check
+//! is available in-process as [`report_agent_enrollment_failure`].
 //!
 //! # Auth, SPIFFE, and rate limits
 //!
@@ -526,6 +564,8 @@ pub mod generated;
 #[cfg(feature = "runtime")]
 pub mod logging;
 #[cfg(feature = "runtime")]
+pub mod privacy_policies;
+#[cfg(feature = "runtime")]
 pub mod prom_metrics;
 #[cfg(feature = "runtime")]
 mod schemas;
@@ -561,5 +601,9 @@ pub use control_plane::*;
 pub use photon_bootstrap_node_action_events::maybe_publish_bootstrap_tracked_photon;
 #[cfg(feature = "runtime")]
 pub use photon_host_enrollment_event::publish_bootstrap_host_enrollment_updated;
+#[cfg(feature = "runtime")]
+pub use privacy_policies::{
+    set_permission_checker, PermissionChecker, PermissionGatePolicy, PION_OPERATE_CLOUD_RESOURCES,
+};
 #[cfg(feature = "runtime")]
 pub use valence_bootstrap::{bootstrap_valence, bootstrap_valence_from_env, StorageProfile};
