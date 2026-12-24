@@ -68,7 +68,17 @@
 //! | `PION_STORAGE` | auto | `sqlite` or `hybrid` |
 //! | `PARTON_SHARED_TOKEN` | — | Shared bearer token agents must present on `/api/parton/*`. **Required** at startup unless `PION_ALLOW_INSECURE` is set (see below); the process exits immediately if missing. |
 //! | `PION_ALLOW_INSECURE` | `0` | Set to `1` / `true` / `yes` / `on` to start **without** `PARTON_SHARED_TOKEN` configured and without per-node `x-parton-node-id` binding. Local experiments only — never set this in a reachable deployment. |
-//! | `PION_REQUIRE_CLIENT_CERT` | `0` | Set to `1` / `true` / `yes` / `on` to reject `/api/parton/*` requests unless the reverse proxy forwards `x-ssl-client-verify: 0` (`ssl_c_verify` from the proxy's mTLS frontend). `PION_ALLOW_INSECURE` does not bypass it. `/api/parton/enroll/sign-csr` is exempt; this binary installs no CA, so that route answers `501`. See `SECURITY.md`. |
+//! | `PION_REQUIRE_CLIENT_CERT` | `0` | Set to `1` / `true` / `yes` / `on` to reject `/api/parton/*` requests unless the reverse proxy forwards `x-ssl-client-verify: 0` (`ssl_c_verify` from the proxy's mTLS frontend). `PION_ALLOW_INSECURE` does not bypass it. `/api/parton/enroll/sign-csr` is exempt. See `SECURITY.md`. |
+//! | `PION_CP_MTLS_CA_PEM_PATH` | — | CA certificate PEM file for `/api/parton/enroll/sign-csr`. Set together with `PION_CP_MTLS_CA_KEY_SECRET_ID`; with neither set the route answers `501`. |
+//! | `PION_CP_MTLS_CA_KEY_SECRET_ID` | — | Neutrino secret holding the CA private key (PKCS#8 PEM in one field of its sealed JSON). Needs `NEUTRINO_MASTER_KEY`. |
+//! | `PION_CP_MTLS_CA_KEY_SECRET_VERSION` | current | Pins the key's secret version. When unset, the secret's current version is used. |
+//! | `PION_CP_MTLS_CA_KEY_FIELD` | `private_key_pem` | Key in the sealed JSON whose value is the CA private key PEM. |
+//!
+//! # CA rotation
+//!
+//! Send `SIGHUP` after rotating the CA: the process re-reads `PION_CP_MTLS_CA_PEM_PATH` and,
+//! unless the version is pinned, the key secret's current version. A reload that fails is logged
+//! and the CA already installed stays in use. A bad CA config at startup stops the process.
 //!
 //! # Feature flags
 //!
@@ -89,6 +99,8 @@ use axum::routing::get;
 use axum::{Json, Router};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use valence::{Actor, DatabaseRouter, Valence};
+
+mod cp_mtls;
 
 /// App-wide request body cap (1 MiB); the `/api/parton/*` agent surface also applies this via
 /// [`pion::runtime::parton_router`], this is defense-in-depth for `/health` etc. and any future
@@ -182,15 +194,12 @@ async fn main() -> anyhow::Result<()> {
         metrics_handle: prometheus_handle(),
     };
 
-    let app = Router::new()
-        .route("/health", get(health))
-        .route("/internal/db-ready", get(db_ready))
-        .route("/cell/readiness", get(cell_readiness))
-        .route("/metrics", get(metrics_endpoint))
-        .merge(pion::runtime::parton_router::<AppState>())
-        .route_layer(middleware::from_fn(track_http_metrics))
-        .layer(DefaultBodyLimit::max(APP_BODY_LIMIT_BYTES))
-        .with_state(state);
+    cp_mtls::install_secret_resolver();
+    let ca_valence = boot.valence("pion_server_cp_mtls_ca")?;
+    cp_mtls::apply_cp_mtls_ca(&ca_valence).await?;
+    spawn_cp_mtls_reload_on_sighup(ca_valence)?;
+
+    let app = app(state);
 
     let bind = std::env::var("PION_BIND").unwrap_or_else(|_| "127.0.0.1:3000".to_string());
     let addr: SocketAddr = bind
@@ -208,6 +217,39 @@ async fn main() -> anyhow::Result<()> {
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;
+    Ok(())
+}
+
+/// Builds the HTTP app: probes, `/metrics` and the Parton agent routes.
+fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/internal/db-ready", get(db_ready))
+        .route("/cell/readiness", get(cell_readiness))
+        .route("/metrics", get(metrics_endpoint))
+        .merge(pion::runtime::parton_router::<AppState>())
+        .route_layer(middleware::from_fn(track_http_metrics))
+        .layer(DefaultBodyLimit::max(APP_BODY_LIMIT_BYTES))
+        .with_state(state)
+}
+
+/// Re-applies the control-plane mTLS CA from env on every `SIGHUP` (certificate file and, unless
+/// pinned, the key's current Neutrino version). A failed reload keeps the CA already installed.
+///
+/// # Errors
+///
+/// Returns an error when the `SIGHUP` handler cannot be registered.
+fn spawn_cp_mtls_reload_on_sighup(valence: Valence) -> anyhow::Result<()> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut hangup = signal(SignalKind::hangup())?;
+    tokio::spawn(async move {
+        while hangup.recv().await.is_some() {
+            tracing::info!("SIGHUP: reloading cp_mtls CA");
+            if let Err(error) = cp_mtls::apply_cp_mtls_ca(&valence).await {
+                tracing::error!(error = %format!("{error:#}"), "cp_mtls CA reload failed; keeping the installed CA");
+            }
+        }
+    });
     Ok(())
 }
 

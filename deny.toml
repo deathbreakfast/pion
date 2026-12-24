@@ -54,4 +54,16 @@ allow-git = [
     "https://github.com/unified-field-dev/chronon-coordinator",
     "https://github.com/unified-field-dev/chronon-coordinator-macros",
     "https://github.com/unified-field-dev/chronon-valence-identity",
+    # neutrino (pion-server secret resolver) and what its `ssr` feature pulls in.
+    "https://github.com/unified-field-dev/boson",
+    "https://github.com/unified-field-dev/boson-valence-identity",
+    "https://github.com/unified-field-dev/gauge",
+    "https://github.com/unified-field-dev/higgs",
+    "https://github.com/unified-field-dev/lepton",
+    "https://github.com/unified-field-dev/meson",
+    "https://github.com/unified-field-dev/neutrino",
+    "https://github.com/unified-field-dev/photon-leptos",
+    "https://github.com/unified-field-dev/record-history",
+    "https://github.com/unified-field-dev/uf-notifications",
+    "https://github.com/unified-field-dev/unified-field-product",
 ]

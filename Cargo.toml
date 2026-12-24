@@ -31,6 +31,7 @@ chronon-coordinator = { git = "https://github.com/unified-field-dev/chronon-coor
 chronon-coordinator-macros = { git = "https://github.com/unified-field-dev/chronon-coordinator-macros", branch = "main" }
 chronon-valence-identity = { git = "https://github.com/unified-field-dev/chronon-valence-identity", branch = "main" }
 chronon-executor = { git = "https://github.com/unified-field-dev/chronon", branch = "main" }
+neutrino = { git = "https://github.com/unified-field-dev/neutrino", branch = "main", default-features = false }
 
 # --- Third-party ---
 anyhow = "1"
